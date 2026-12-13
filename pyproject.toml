@@ -8,6 +8,8 @@ dependencies = [
     "alembic>=1.14,<2",
     "fastapi>=0.115,<1",
     "openai>=2,<3",
+    "langfuse>=4,<6",
+    "prometheus-client>=0.21,<1",
     "pgvector>=0.3,<1",
     "pydantic-settings>=2.7,<3",
     "psycopg[binary]>=3.2,<4",
@@ -25,9 +27,11 @@ dev = [
     "pytest>=8.3,<9",
     "ruff>=0.9,<1",
 ]
+eval = ["ragas>=0.3,<0.4", "langchain-community>=0.3,<0.4"]
 
 [project.scripts]
 rag-evaluate = "app.evaluation:main"
+rag-evaluate-answers = "app.answer_evaluation:main"
 
 [build-system]
 requires = ["hatchling"]

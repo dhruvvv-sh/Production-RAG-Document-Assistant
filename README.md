@@ -18,10 +18,11 @@ reranking.
 4. **Grounded answer generation (implemented)** — configurable model provider,
    structured claim generation, page-level citations, support validation, and
    safe insufficient-evidence responses.
-5. **Evaluation and production hardening** — evaluation datasets, faithfulness
-   and citation metrics, background jobs, observability, caching, and deployment.
+5. **Evaluation and production hardening (in progress)** — Langfuse tracing,
+   Prometheus metrics, Ragas evaluation and regression gating are implemented.
+   Background jobs, caching and deployment remain future work.
 
-Stages 1 through 4 are included at this point.
+Stages 1 through 4 and the observability and evaluation portion of stage 5 are included.
 
 ## Stage 1 architecture
 
@@ -133,3 +134,61 @@ evaluation module aggregates citation correctness and answer faithfulness across
 a result set. The 92% citation-correctness and 87% faithfulness targets remain
 targets until measured with representative labeled questions and an enabled LLM
 provider.
+
+## Observability
+
+Set `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, and `LANGFUSE_BASE_URL` to
+enable Langfuse tracing. Each `/api/v1/query` request records a root trace and
+retrieval, reranking, generation, and validation observations. The generation
+records its prompt context, structured output, model, and OpenAI token usage.
+The response includes `trace_id`, `input_tokens`, and `output_tokens`. Langfuse
+infers per-request cost when it has pricing for the configured model; otherwise
+configure model pricing in Langfuse. Tracing is disabled when keys are absent.
+
+`GET /metrics` exposes Prometheus counters for HTTP status and LLM token usage,
+plus HTTP latency histograms. Query errors are counted by stage. Build p50/p95
+latency, failure-rate, token and cost dashboards from these metrics and Langfuse.
+The project continues to use PostgreSQL because pgvector is required for dense
+retrieval; adding MySQL would create a second data store without serving that
+pipeline.
+
+## Answer evaluation and CI gate
+
+Install the evaluation dependencies with `uv sync --extra dev --extra eval`.
+Prepare a JSON benchmark with **at least 100 independently reviewed questions**
+against documents already ingested into the API:
+
+```json
+{
+  "questions": [
+    {
+      "question": "How much annual leave does a full-time employee receive?",
+      "document_ids": ["ingested-document-id"],
+      "relevant_chunk_ids": ["ingested-chunk-id"]
+    }
+  ]
+}
+```
+
+`document_ids` is optional; `relevant_chunk_ids` contains the actual ingested
+chunk IDs that answer the question. Use a stable ingestion snapshot so labels
+remain valid. Store an **approved measured** baseline such as
+`{"faithfulness": 0.88, "retrieval_recall": 0.84}` in a JSON file. These values
+are an example format, not a claim about this project. Then run:
+
+```bash
+export OPENAI_API_KEY=...
+uv run rag-evaluate-answers --dataset benchmark.json --baseline baseline.json \
+  --base-url http://localhost:8000 --report answer-evaluation-report.json
+```
+
+The runner calls the live query API and scores answer faithfulness and answer
+relevance with Ragas. It computes retrieval recall from labeled chunk IDs,
+reports p50/p95 latency and token totals, and fails if faithfulness or retrieval
+recall drops **more than 5% relative** to the baseline. A missing benchmark,
+fewer than 100 questions, missing API key, or evaluation error also fails.
+The `Quality` GitHub Actions workflow runs tests on pushes and pull requests;
+its manual `answer-regression` job runs the live gate with the benchmark path,
+baseline path, API URL, and `OPENAI_API_KEY` secret. Require that job before a
+deployment when the benchmark and API are available. No 100-question benchmark
+or measured baseline is included yet, so no benchmark score is asserted here.

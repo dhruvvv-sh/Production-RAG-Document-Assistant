@@ -1,0 +1,13 @@
+flowchart TD
+  A[POST /api/v1/query question, optional document_ids] --> B[hybrid_search]
+  B --> C[rerank_hits: default 20 candidates to top 5]
+  C --> D{Evidence exists?}
+  D -->|no| E[Return insufficient evidence]
+  D -->|yes| F[evidence_prompt_items: E1..En + page + text]
+  F --> G[OpenAI Responses structured GeneratedAnswer]
+  G -->|provider error| H[503]
+  G --> I[Validate evidence IDs and NLI support]
+  I --> J{Supported claims and model not abstaining?}
+  J -->|no| E
+  J -->|yes| K[Construct numbered page/chunk citations]
+  K --> L[QueryResponse: answer, citations, evidence, scores, timing]

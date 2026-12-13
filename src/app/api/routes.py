@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.config import Settings, get_settings
 from app.database import get_db
 from app.models import Chunk, Document
+from app.observability import FAILURES, TOKENS, observation
 from app.schemas import (
     CitationResponse,
     DocumentResponse,
@@ -205,6 +206,45 @@ def answer_question(
     llm_provider: Annotated[LLMProvider, Depends(get_llm_provider)],
     support_validator: Annotated[SupportValidator, Depends(get_support_validator)],
 ) -> QueryResponse:
+    with observation(
+        "rag-query",
+        settings=settings,
+        as_type="span",
+        input={"question": request.question, "document_ids": request.document_ids},
+    ) as trace:
+        try:
+            result = _answer_question(
+                request, db, settings, embedder, reranker, llm_provider, support_validator
+            )
+        except Exception as exc:
+            FAILURES.labels("query").inc()
+            trace.update(level="ERROR", status_message=type(exc).__name__)
+            raise
+        result.trace_id = trace.trace_id
+        trace.update(
+            output={
+                "answer": result.answer,
+                "citations": [c.model_dump() for c in result.citations],
+            },
+            metadata={
+                "total_ms": result.timing.total_ms,
+                "faithfulness_score": result.faithfulness_score,
+                "input_tokens": result.input_tokens,
+                "output_tokens": result.output_tokens,
+            },
+        )
+        return result
+
+
+def _answer_question(
+    request: QueryRequest,
+    db: Session,
+    settings: Settings,
+    embedder: Embedder,
+    reranker: Reranker,
+    llm_provider: LLMProvider,
+    support_validator: SupportValidator,
+) -> QueryResponse:
     started_at = perf_counter()
     dense_weight = (
         request.dense_weight
@@ -215,22 +255,30 @@ def answer_question(
         request.top_k,
         request.candidate_k or settings.reranker_candidate_limit,
     )
-    candidates = hybrid_search(
-        db,
-        query=request.question,
-        embedder=embedder,
-        top_k=candidate_k,
-        dense_weight=dense_weight,
-        candidate_limit=max(settings.retrieval_candidate_limit, candidate_k),
-        document_ids=request.document_ids,
-    )
+    with observation(
+        "retrieve", settings=settings, as_type="retriever", input=request.question
+    ) as span:
+        candidates = hybrid_search(
+            db,
+            query=request.question,
+            embedder=embedder,
+            top_k=candidate_k,
+            dense_weight=dense_weight,
+            candidate_limit=max(settings.retrieval_candidate_limit, candidate_k),
+            document_ids=request.document_ids,
+        )
+        span.update(output=[{"chunk_id": h.chunk_id, "content": h.content} for h in candidates])
     retrieved_at = perf_counter()
-    reranked = rerank_hits(
-        request.question,
-        candidates,
-        reranker,
-        top_k=request.top_k,
-    )
+    with observation(
+        "rerank", settings=settings, input={"candidate_count": len(candidates)}
+    ) as span:
+        reranked = rerank_hits(
+            request.question,
+            candidates,
+            reranker,
+            top_k=request.top_k,
+        )
+        span.update(output=[item.hit.chunk_id for item in reranked])
     reranked_at = perf_counter()
     evidence = [
         RetrievalResult(
@@ -263,20 +311,41 @@ def answer_question(
             ),
         )
 
-    try:
-        generated = llm_provider.generate(
-            request.question,
-            evidence_prompt_items(reranked),
+    evidence_items = evidence_prompt_items(reranked)
+    input_tokens = output_tokens = 0
+    with observation(
+        "generate",
+        settings=settings,
+        as_type="generation",
+        model=settings.llm_model,
+        input={"question": request.question, "evidence": [e.model_dump() for e in evidence_items]},
+    ) as generation:
+        try:
+            if hasattr(llm_provider, "generate_with_usage"):
+                llm_result = llm_provider.generate_with_usage(request.question, evidence_items)
+                generated = llm_result.answer
+                input_tokens = llm_result.input_tokens
+                output_tokens = llm_result.output_tokens
+            else:
+                generated = llm_provider.generate(request.question, evidence_items)
+        except LLMProviderError as exc:
+            FAILURES.labels("generation").inc()
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        generation.update(
+            output=generated.model_dump(),
+            usage_details={"input": input_tokens, "output": output_tokens},
         )
-    except LLMProviderError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    TOKENS.labels(settings.llm_model, "input").inc(input_tokens)
+    TOKENS.labels(settings.llm_model, "output").inc(output_tokens)
     generated_at = perf_counter()
-    grounded = validate_and_build_answer(
-        generated,
-        reranked,
-        support_validator,
-        support_threshold=settings.claim_support_threshold,
-    )
+    with observation("validate-answer", settings=settings, input=generated.model_dump()) as span:
+        grounded = validate_and_build_answer(
+            generated,
+            reranked,
+            support_validator,
+            support_threshold=settings.claim_support_threshold,
+        )
+        span.update(output={"answer": grounded.answer, "faithfulness": grounded.faithfulness_score})
     completed_at = perf_counter()
     return QueryResponse(
         answer=grounded.answer,
@@ -297,4 +366,6 @@ def answer_question(
             validation_ms=round((completed_at - generated_at) * 1000, 3),
             total_ms=round((completed_at - started_at) * 1000, 3),
         ),
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
     )

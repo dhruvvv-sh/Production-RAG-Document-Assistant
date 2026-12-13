@@ -1,0 +1,13 @@
+flowchart LR
+  Client[HTTP client / FastAPI docs] --> API[FastAPI routes]
+  API -->|upload| Ingest[PDF extraction, chunking, embedding]
+  Ingest --> DB[(PostgreSQL + pgvector)]
+  API -->|query/search| Retrieve[Hybrid retrieval + cross-encoder rerank]
+  DB --> Retrieve
+  Retrieve --> Context[Evidence E1..En]
+  Context --> LLM[OpenAI structured claims]
+  LLM --> Validate[NLI support + citation validation]
+  Validate --> API
+  API --> Client
+  API -. optional .-> LF[Langfuse]
+  API --> Metrics[Prometheus /metrics]

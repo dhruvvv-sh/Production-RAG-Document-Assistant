@@ -1,0 +1,11 @@
+flowchart TD
+  A[POST /api/v1/documents multipart PDF] --> B[Validate MIME OR extension, size, nonempty]
+  B --> C[SHA-256 lookup]
+  C -->|existing| D[Return document, 200]
+  C -->|new| E[pypdf extract page text]
+  E -->|encrypted, unreadable, no extractable text| X[422]
+  E --> F[TokenChunker per page: cl100k, target 500–800, overlap 80]
+  F --> G[MiniLM model-token windows: embed, mean, normalize]
+  G --> H[Create READY document and chunks with vector 384]
+  H --> I[(Commit PostgreSQL)]
+  I --> J[Return metadata, 201]

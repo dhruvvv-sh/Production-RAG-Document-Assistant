@@ -1,0 +1,12 @@
+flowchart LR
+  PDF[PDF bytes] --> Parse[Extract pages and embed chunks]
+  Parse --> DOC[(documents: id, filename, sha256 unique, size, page_count, status, timestamps)]
+  Parse --> CH[(chunks: id, document_id FK, chunk_index, page_number, content, token_count, vector 384)]
+  DOC -->|one to many| CH
+  CH --> HNSW[HNSW cosine index]
+  CH --> BM[In-memory BM25 built per query]
+  CH --> HIT[Retrieved evidence]
+  HNSW --> HIT
+  BM --> HIT
+  HIT --> ANS[Validated response and citations]
+  ANS -. optional trace .-> LF[Langfuse]

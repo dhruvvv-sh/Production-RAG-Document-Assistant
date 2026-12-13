@@ -26,6 +26,9 @@ class Settings(BaseSettings):
     faithfulness_model: str = "cross-encoder/nli-deberta-v3-small"
     faithfulness_batch_size: int = Field(default=16, ge=1, le=128)
     claim_support_threshold: float = Field(default=0.5, ge=0, le=1)
+    langfuse_public_key: SecretStr | None = None
+    langfuse_secret_key: SecretStr | None = None
+    langfuse_base_url: str = "https://cloud.langfuse.com"
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

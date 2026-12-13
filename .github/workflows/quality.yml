@@ -1,0 +1,57 @@
+name: Quality
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      benchmark_path:
+        description: Path to a labeled 100-question JSON benchmark in this repository
+        required: true
+        type: string
+      baseline_path:
+        description: Path to the approved baseline JSON in this repository
+        required: true
+        type: string
+      api_url:
+        description: URL of the running API with the benchmark documents ingested
+        required: true
+        type: string
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --extra dev --extra eval --locked
+      - run: uv run ruff check src tests
+      - run: uv run pytest -q
+
+  answer-regression:
+    if: github.event_name == 'workflow_dispatch'
+    needs: tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --extra eval --locked
+      - name: Run 100-question Ragas gate
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          BENCHMARK_PATH: ${{ inputs.benchmark_path }}
+          BASELINE_PATH: ${{ inputs.baseline_path }}
+          API_URL: ${{ inputs.api_url }}
+        run: >-
+          uv run rag-evaluate-answers
+          --dataset "$BENCHMARK_PATH"
+          --baseline "$BASELINE_PATH"
+          --base-url "$API_URL"
+          --report answer-evaluation-report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: answer-evaluation-report
+          path: answer-evaluation-report.json
+          if-no-files-found: ignore

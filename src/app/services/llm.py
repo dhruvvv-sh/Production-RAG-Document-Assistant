@@ -18,6 +18,12 @@ class GeneratedAnswer(BaseModel):
     claims: list[GeneratedClaim]
 
 
+class LLMResult(BaseModel):
+    answer: GeneratedAnswer
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+
 class EvidencePromptItem(BaseModel):
     evidence_id: str
     filename: str
@@ -47,6 +53,9 @@ class OpenAIResponsesProvider:
         self.client = OpenAI(api_key=api_key, timeout=timeout)
 
     def generate(self, question: str, evidence: list[EvidencePromptItem]) -> GeneratedAnswer:
+        return self.generate_with_usage(question, evidence).answer
+
+    def generate_with_usage(self, question: str, evidence: list[EvidencePromptItem]) -> LLMResult:
         payload = {
             "question": question,
             "evidence": [item.model_dump() for item in evidence],
@@ -65,7 +74,12 @@ class OpenAIResponsesProvider:
             raise LLMProviderError("The language model request failed") from exc
         if response.output_parsed is None:
             raise LLMProviderError("The language model returned no structured answer")
-        return response.output_parsed
+        usage = response.usage
+        return LLMResult(
+            answer=response.output_parsed,
+            input_tokens=usage.input_tokens if usage else 0,
+            output_tokens=usage.output_tokens if usage else 0,
+        )
 
 
 class UnavailableLLMProvider:

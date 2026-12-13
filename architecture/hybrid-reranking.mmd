@@ -1,0 +1,17 @@
+flowchart TD
+  Q[Question and optional document IDs] --> V[MiniLM query embedding]
+  Q --> B[Build BM25 over scoped ready chunk texts]
+  D[(PostgreSQL chunks)] --> B
+  D --> P[pgvector cosine top candidate_limit]
+  V --> P
+  Q --> S[BM25 positive top candidate_limit]
+  B --> S
+  P --> N1[Min-max normalize dense list]
+  S --> N2[Min-max normalize BM25 list]
+  N1 --> U[Union IDs; missing score = 0]
+  N2 --> U
+  U --> W[0.55 dense + 0.45 BM25 by default]
+  W --> T[Top candidate_k default 20]
+  T --> R[Cross-encoder query-passage windows, max score]
+  Q --> R
+  R --> O[Top k default 5, preserve retrieval rank]
